@@ -21,7 +21,7 @@ RSS = {
  "cve.now": "https://cve.now/feed",
  "cve.bz": "https://cve.bz/cve/feed.rss",
  "CISA Advisories": "https://www.cisa.gov/cybersecurity-advisories/all.xml",
- "CERT-Bund (BSI)": "https://wid.cert-bund.de/content/public/securityAdvisory/rss",
+ "BSI BürgerCERT": "https://wid.cert-bund.de/content/public/buergercert/rss",
  "Debian DSA": "https://www.debian.org/security/dsa.en.rdf",
  "Ubuntu USN": "https://ubuntu.com/security/notices/rss.xml",
  "Microsoft MSRC": "https://api.msrc.microsoft.com/update-guide/rss",
@@ -66,7 +66,7 @@ def init():
         CREATE TABLE IF NOT EXISTS src(name TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, last_run TEXT, last_ok INTEGER, last_msg TEXT, count INTEGER DEFAULT 0);
         CREATE INDEX IF NOT EXISTS i_pub ON items(published);
         """)
-        for n in list(RSS) + ["NVD", "CISA KEV", "GitHub Advisories", "ENISA EUVD", "cve.bz JSON"]:
+        for n in list(RSS) + ["NVD", "CISA KEV", "GitHub Advisories", "ENISA EUVD", "cve.bz JSON", "CERT-Bund (BSI)"]:
             c.execute("INSERT OR IGNORE INTO src(name) VALUES(?)", (n,))
 
 DEFCFG = {"interval": INTERVAL // 60, "notify_cvss": NOTIFY_CVSS, "only_wl": 1 if ONLY_WL else 0, "tg_enabled": 1,
@@ -222,7 +222,68 @@ def f_cvebz():
                   norm_date(a.get("date_published", "")), cve.group(0) if cve else "", a.get("id", "")): n += 1
     return n
 
-FETCH = {"NVD": f_nvd, "CISA KEV": f_kev, "GitHub Advisories": f_ghsa, "ENISA EUVD": f_euvd, "cve.bz JSON": f_cvebz}
+BSI_BASE = "https://wid.cert-bund.de/.well-known/csaf/white/"
+BSI_MAX = 120
+SEV_TXT = {"kritisch": 9.5, "hoch": 8.0, "mittel": 5.0, "niedrig": 2.0}
+
+def _parse_ts(s):
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S.%f%z"):
+        try: return datetime.strptime(s.strip(), fmt).astimezone(timezone.utc)
+        except ValueError: pass
+    return datetime.now(timezone.utc)
+
+def _bsi_products(branches, out):
+    for b in branches or []:
+        if b.get("category") == "product_name" and b.get("name"): out.append(b["name"])
+        _bsi_products(b.get("branches"), out)
+
+def bsi_item(j):
+    d = j["document"]; tr = d["tracking"]
+    wid = re.sub(r"^WID-SEC-W-", "WID-SEC-", tr["id"].upper())
+    notes = d.get("notes", [])
+    note = lambda cat: next((n.get("text", "") for n in notes if n.get("category") == cat), "")
+    general = "; ".join(f"{n.get('title')}: {n.get('text')}".replace("\n", ", ") for n in notes if n.get("category") == "general")
+    prods = []
+    _bsi_products((j.get("product_tree") or {}).get("branches"), prods)
+    prods = list(dict.fromkeys(prods))
+    cves, score = [], 0.0
+    for v in j.get("vulnerabilities", []):
+        if v.get("cve"): cves.append(v["cve"])
+        for sc in v.get("scores", []):
+            for k in ("cvss_v4", "cvss_v3", "cvss_v2"):
+                if k in sc: score = max(score, float(sc[k].get("baseScore", 0))); break
+    cves = list(dict.fromkeys(cves))
+    sev = (d.get("aggregate_severity") or {}).get("text", "")
+    score = score or SEV_TXT.get(sev.lower(), 0.0)
+    parts = [note("summary"), note("description")]
+    if general: parts.append(general)
+    if prods: parts.append("Produkte: " + ", ".join(prods[:25]) + (" ..." if len(prods) > 25 else ""))
+    if cves: parts.append(f"CVEs ({len(cves)}): " + ", ".join(cves))
+    parts.append(f"BSI-Risiko: {sev or '-'} | Status: {tr.get('status', '')} | Version: {tr.get('version', '')}")
+    return dict(wid=wid, title=clean(d.get("title", wid), 300), summary="\n".join(p for p in parts if p)[:6000],
+                url=f"https://wid.cert-bund.de/portal/wid/securityadvisory?name={wid}", cvss=score,
+                published=norm_date(tr.get("initial_release_date", "")))
+
+def f_bsi():
+    last = getmeta("bsi_last") or (datetime.now(timezone.utc) - timedelta(hours=72)).isoformat()
+    last_dt = datetime.fromisoformat(last)
+    r = requests.get(BSI_BASE + "changes.csv", headers=UA, timeout=60); r.raise_for_status()
+    import csv, io
+    rows = [(row[0], _parse_ts(row[1])) for row in csv.reader(io.StringIO(r.text)) if len(row) >= 2]
+    new = sorted((x for x in rows if x[1] > last_dt), key=lambda x: x[1])[:BSI_MAX]
+    n, errs = 0, 0
+    for path, ts in new:
+        try:
+            dr = requests.get(BSI_BASE + path, headers=UA, timeout=60); dr.raise_for_status()
+            it = bsi_item(dr.json())
+            if upsert("CERT-Bund (BSI)", f"{it['title']}", it["summary"], it["url"], it["cvss"], 0, it["published"], it["wid"], it["wid"]): n += 1
+        except Exception as e:
+            errs += 1; print("bsi:", path, e)
+    if new and errs == len(new): raise RuntimeError(f"alle {errs} BSI-Dokumente fehlgeschlagen")
+    if new: setmeta("bsi_last", new[-1][1].isoformat())
+    return n
+
+FETCH = {"CERT-Bund (BSI)": f_bsi, "NVD": f_nvd, "CISA KEV": f_kev, "GitHub Advisories": f_ghsa, "ENISA EUVD": f_euvd, "cve.bz JSON": f_cvebz}
 for _n in RSS: FETCH[_n] = f_rss(_n)
 
 def run_source(name):
