@@ -1,0 +1,136 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>VulnWatch</title>
+<style>
+:root{--bg:#0f1419;--card:#1a212b;--b:#2a3340;--t:#e6edf3;--m:#8b98a8;--a:#4da3ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:14px system-ui,sans-serif}
+header{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--b);padding:8px;z-index:5}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+input,select,textarea,button{background:var(--bg);color:var(--t);border:1px solid var(--b);border-radius:6px;padding:7px;font:inherit}
+button{cursor:pointer}button.p{background:var(--a);color:#000;border:0}
+textarea{width:100%;min-height:80px}main{padding:8px;max-width:1200px;margin:auto}
+.it{background:var(--card);border:1px solid var(--b);border-radius:8px;padding:10px;margin-bottom:8px}
+.it h3{margin:0 0 4px;font-size:15px}.m{color:var(--m);font-size:12px}
+.badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;margin:1px;background:#263140}
+.c{background:#b3261e}.h{background:#c4620a}.md{background:#8a7a00}.l{background:#2e6b3a}.kev{background:#d11;font-weight:700}
+.st-important{border-left:4px solid #d11}.st-ignored{opacity:.5}.st-done{border-left:4px solid #2e6b3a}
+.det{display:none;margin-top:8px}.it.open .det{display:block}.sum{white-space:pre-wrap;margin:6px 0}
+dialog{max-height:90vh;overflow:auto;background:var(--card);color:var(--t);border:1px solid var(--b);border-radius:10px;max-width:860px;width:95%}
+</style></head><body>
+<header><div class="row">
+<b>🔐 VulnWatch</b>
+<input id="q" placeholder="Suche (CVE, Produkt, Notiz)…" style="flex:1;min-width:160px">
+<select id="source"><option value="">Alle Quellen</option></select>
+<select id="status"><option value="">Alle Status</option><option>new</option><option>important</option><option>done</option><option>ignored</option></select>
+<select id="min_cvss"><option value="">CVSS ≥</option><option>4</option><option>7</option><option>9</option></select>
+<select id="days"><option value="">Zeitraum</option><option value="1">24 h</option><option value="7">7 Tage</option><option value="30">30 Tage</option></select>
+<select id="sort"><option value="">Neueste</option><option value="cvss">CVSS</option><option value="seen">Zuletzt entdeckt</option></select>
+<label><input type="checkbox" id="watch"> 🎯 Meine Produkte</label><label><input type="checkbox" id="kev"> KEV</label><label><input type="checkbox" id="noted"> mit Notiz</label>
+<button onclick="load()">🔎</button><button onclick="refresh()">⟳ Abrufen</button>
+<button onclick="openExp()">⬇ MD-Export</button><button onclick="openAdmin()">⚙ Admin</button>
+</div><div class="m" id="info"></div></header>
+<main id="list"></main>
+<div class="row" style="justify-content:center;padding:10px"><button onclick="pg(-1)">←</button><span id="pgi" class="m"></span><button onclick="pg(1)">→</button></div>
+<dialog id="dlg"><div id="dc"></div><div class="row" style="margin-top:8px;justify-content:flex-end"><button onclick="dlg.close()">Schließen</button></div></dialog>
+<script>
+const L=50;let off=0,total=0,defP="";const $=i=>document.getElementById(i);
+const esc=s=>(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const cls=s=>s>=9?"c":s>=7?"h":s>=4?"md":s>0?"l":"";
+let cache={};const sel=new Set();
+function tsel(k,v){v?sel.add(k):sel.delete(k)}
+function filt(){const f={};for(const i of ["q","source","status","min_cvss","days","sort"])if($(i).value)f[i]=$(i).value;if($("kev").checked)f.kev="1";if($("watch").checked)f.watch="1";if($("noted").checked)f.noted="1";return f}
+async function api(u,o){const r=await fetch(u,o);return r.json()}
+async function init(){const s=await api("/api/sources");
+ $("source").innerHTML='<option value="">Alle Quellen</option>'+s.map(x=>`<option>${esc(x.name)}</option>`).join("");
+ defP=(await api("/api/default_prompt")).v;
+ ["q","source","status","min_cvss","days","sort","kev","noted","watch"].forEach(i=>$(i).addEventListener("change",()=>{off=0;load()}));
+ $("q").addEventListener("keydown",e=>{if(e.key=="Enter"){off=0;load()}});load();setInterval(load,120000)}
+async function load(){const p=new URLSearchParams({limit:L,offset:off});
+ for(const i of ["q","source","status","min_cvss","days","sort"])if($(i).value)p.set(i,$(i).value);
+ if($("kev").checked)p.set("kev","1");if($("watch").checked)p.set("watch","1");if($("noted").checked)p.set("noted","1");
+ const d=await api("/api/items?"+p);total=d.total;cache={};
+ $("list").innerHTML=d.items.map(card).join("")||'<p class="m">Nichts gefunden.</p>';
+ $("pgi").textContent=`${off+1}–${Math.min(off+L,total)} von ${total}`;
+ $("info").textContent=`${total} Einträge · Auto-Refresh der Liste alle 2 min`}
+function card(i){cache[i.key]=i;const k=esc(i.key);
+ return `<div class="it st-${i.status}" id="c-${k}"><h3><input type="checkbox" class="sel" ${sel.has(i.key)?"checked":""} onchange="tsel('${k}',this.checked)"> ${i.cve?`<span class="badge ${cls(i.cvss)}">${i.cvss?i.cvss:"–"}</span>`:""}${i.kev?'<span class="badge kev">KEV</span>':""}${i.watch?'<span class="badge" style="background:#1f6feb">🎯</span>':""}
+ <a href="#" onclick="tog('${k}');return false" style="color:inherit;text-decoration:none">${esc(i.cve||"")} ${esc((i.title||"").slice(0,180))}</a>${i.note||i.prompt?" 📝":""}</h3>
+ <div class="m">${esc((i.published||"").slice(0,16).replace("T"," "))} · ${i.sources.split(",").map(s=>`<a class="badge" style="color:var(--t)" target="_blank" rel="noopener" href="${esc(JSON.parse(i.links||"{}")[s]||"#")}">${esc(s)}</a>`).join("")}</div>
+ <div class="det"><div class="sum">${esc(i.summary)}</div>
+ <select id="s-${k}">${["new","important","done","ignored"].map(s=>`<option ${s==i.status?"selected":""}>${s}</option>`).join("")}</select>
+ <p class="m">Notiz</p><textarea id="n-${k}">${esc(i.note)}</textarea>
+ <p class="m">Prompt (leer = Standard-Prompt)</p><textarea id="p-${k}">${esc(i.prompt)}</textarea>
+ <div class="row"><button class="p" onclick="save('${k}')">💾 Speichern</button><button onclick="cp('${k}')">📋 Prompt + CVE kopieren</button></div></div></div>`}
+function tog(k){$("c-"+k).classList.toggle("open")}
+async function save(k){await api("/api/item",{method:"POST",headers:{"Content-Type":"application/json"},
+ body:JSON.stringify({key:k,note:$("n-"+k).value,prompt:$("p-"+k).value,status:$("s-"+k).value})});
+ const c=$("c-"+k);c.className="it open st-"+$("s-"+k).value}
+function cp(k){const i=cache[k],p=$("p-"+k).value||defP,n=$("n-"+k).value;
+ const t=`${p}\n\n---\n${i.cve||i.key} | CVSS ${i.cvss} | KEV: ${i.kev?"ja":"nein"}\n${i.title}\n${i.summary}\nQuellen: ${i.sources}\n${i.url}${n?"\n\nMeine Notiz: "+n:""}`;
+ (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>alert("Kopiert")).catch(()=>prompt("Kopieren:",t))}
+function pg(d){off=Math.max(0,Math.min(off+d*L,Math.max(0,total-1)));load()}
+async function refresh(){await api("/api/refresh",{method:"POST"});alert("Abruf gestartet – in ~1 Min. neu laden")}
+async function openSrc(){const s=await api("/api/sources");
+ $("dc").innerHTML="<h3>Quellen</h3>"+s.map(x=>`<div class="row"><label style="flex:1"><input type="checkbox" ${x.enabled?"checked":""} onchange="tgs('${esc(x.name)}',this.checked)"> ${esc(x.name)}</label>
+ <span class="m">${x.last_ok===null?"–":x.last_ok?"✅":"❌"} ${esc(x.last_msg||"")} · ${(x.last_run||"").slice(11,16)} · Σ${x.count}</span></div>`).join("");dlg.showModal()}
+async function tgs(n,e){await api("/api/sources",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:n,enabled:e})})}
+async function openWL(){const w=(await api("/api/watchlist")).v;
+ $("dc").innerHTML=`<h3>Watchlist (Produkte)</h3><p class="m">Kommagetrennt oder eine pro Zeile. Ganze Wörter, Groß/Klein egal. Wirkt auf 🎯-Filter, Markierung und Telegram-Alerts.</p><textarea id="wlt" style="min-height:160px">${esc(w)}</textarea><button class="p" onclick="swl()">Speichern</button>`;dlg.showModal()}
+async function swl(){await api("/api/watchlist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:$("wlt").value})});dlg.close();load()}
+function openDP(){$("dc").innerHTML=`<h3>Standard-Prompt</h3><textarea id="dpt" style="min-height:140px">${esc(defP)}</textarea><button class="p" onclick="sdp()">Speichern</button>`;dlg.showModal()}
+async function sdp(){defP=$("dpt").value;await api("/api/default_prompt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({v:defP})});dlg.close()}
+const dlg=$("dlg");
+async function post(u,b){return api(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b||{})})}
+async function dl(body){const r=await fetch("/api/export",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+ const b=await r.blob(),a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="vulnwatch-export.md";a.click();dlg.close()}
+function openExp(){$("dc").innerHTML=`<h3>Markdown-Export</h3><div class="row" style="flex-direction:column;align-items:stretch">
+ <button class="p" onclick="dl({keys:[...sel]})" ${sel.size?"":"disabled"}>☑ Ausgewählte (${sel.size})</button>
+ <button onclick="dl({filters:{status:'important'}})">❗ Alle mit Status „important"</button>
+ <button onclick="dl({filters:{noted:'1'}})">📝 Alle mit Notiz/Prompt</button>
+ <button onclick="dl({filters:filt()})">🔎 Aktuelle Filter-Ansicht (max. 500)</button>
+ <button onclick="sel.clear();load();dlg.close()">Auswahl leeren</button></div>`;dlg.showModal()}
+let AT="gen";
+async function loadSrcOpts(){const s=await api("/api/sources"),v=$("source").value;
+ $("source").innerHTML='<option value="">Alle Quellen</option>'+s.map(x=>`<option>${esc(x.name)}</option>`).join("");$("source").value=v}
+async function openAdmin(tab){if(tab)AT=tab;
+ const tabs=[["gen","Allgemein"],["src","Quellen"],["cus","Eigene URLs"],["mnt","Wartung"]];
+ let body="";
+ if(AT=="gen"){const c=await api("/api/config"),w=(await api("/api/watchlist")).v,p=(await api("/api/default_prompt")).v;
+  const f=(k,l,ty="text",ex="")=>`<label class="m">${l}</label><input id="cf-${k}" type="${ty}" value="${esc(String(c[k]))}" style="width:100%" ${ex}>`;
+  const ck=(k,l)=>`<label><input type="checkbox" id="cf-${k}" ${c[k]?"checked":""}> ${l}</label>`;
+  body=`${f("interval","Abrufintervall (Minuten, min. 1)","number")}${f("notify_cvss","Alert ab CVSS","number",'step="0.1"')}
+  <div>${ck("only_wl","Alerts nur bei Watchlist-Treffern")}</div><div>${ck("tg_enabled","Telegram-Alerts aktiv")}</div>
+  ${f("tg_token","Telegram Bot-Token","password")}${f("tg_chat","Telegram Chat-ID")}${f("nvd_key","NVD API-Key","password")}${f("gh_token","GitHub Token","password")}
+  ${f("retention_days","Auto-Löschen alter Einträge nach Tagen (0 = nie; Einträge mit Notiz/important/done bleiben)","number")}
+  <label class="m">Watchlist (Produkte)</label><textarea id="wlt">${esc(w)}</textarea>
+  <label class="m">Standard-Prompt</label><textarea id="dpt">${esc(p)}</textarea>
+  <div class="row" style="margin-top:8px"><button class="p" onclick="saveCfg()">💾 Speichern</button><button onclick="testTg()">📨 Telegram testen</button><span id="am" class="m"></span></div>
+  <p class="m">Das Passwort (APP_TOKEN) bleibt bewusst in der docker-compose.yml.</p>`}
+ if(AT=="src"){const s=await api("/api/sources");
+  body=s.map(x=>`<div class="row"><label style="flex:1"><input type="checkbox" ${x.enabled?"checked":""} onchange="tgs('${esc(x.name)}',this.checked)"> ${esc(x.name)}</label>
+  <span class="m">${x.last_ok===null?"–":x.last_ok?"✅":"❌"} ${esc(x.last_msg||"")} · ${(x.last_run||"").slice(11,16)} · Σ${x.count}</span>
+  <button onclick="runSrc('${esc(x.name)}')">▶</button></div>`).join("")}
+ if(AT=="cus"){const s=(await api("/api/sources")).filter(x=>x.name.startsWith("★"));
+  body=`<p class="m">RSS-, Atom- oder JSON-Feed-URLs (z. B. Herstellerblog, GitHub-Advisories-Atom eines Repos, Subreddit-RSS). Enthält ein Titel eine CVE-ID, wird der Eintrag mit anderen Quellen zusammengeführt.</p>
+  <div class="row"><input id="cn" placeholder="Name" style="width:160px"><input id="cu" placeholder="https://…/feed.xml" style="flex:1"><button class="p" onclick="addCus()">＋ Hinzufügen</button></div><p id="am" class="m"></p>`+
+  (s.length?s.map(x=>`<div class="row"><span style="flex:1">${esc(x.name)} <span class="m">${x.last_ok===null?"–":x.last_ok?"✅":"❌"} ${esc(x.last_msg||"")}</span></span><button onclick="delCus('${esc(x.name)}')">🗑</button></div>`).join(""):'<p class="m">Noch keine eigenen Quellen.</p>')}
+ if(AT=="mnt"){const st=await api("/api/admin/stats");
+  body=`<p>Einträge: <b>${st.items}</b> · davon KEV: ${st.kev} · mit Notiz/Prompt: ${st.notes} · DB: ${st.db_kb} KB · NVD-Stand: ${esc(st.nvd_last)}</p>
+  <div class="row"><button onclick="refresh()">⟳ Alle Quellen jetzt abrufen</button><a href="/api/admin/backup"><button>💾 DB-Backup laden</button></a></div><hr style="border-color:var(--b)">
+  <div class="row"><span>NVD nachladen: letzte</span><input id="bf" type="number" value="48" style="width:80px"><span>Stunden</span><button onclick="backfill()">Nachladen</button></div>
+  <div class="row" style="margin-top:8px"><span>Einträge löschen, älter als</span><input id="cl" type="number" value="90" style="width:80px"><span>Tage (Notizen/important/done bleiben)</span><button onclick="cleanup()">🗑 Löschen</button></div><p id="am" class="m"></p>`}
+ $("dc").innerHTML=`<h3>⚙ Admin</h3><div class="row">${tabs.map(([k,l])=>`<button class="${k==AT?"p":""}" onclick="openAdmin('${k}')">${l}</button>`).join("")}</div><div style="margin-top:10px">${body}</div>`;
+ if(!dlg.open)dlg.showModal()}
+const am=m=>{if($("am"))$("am").textContent=m};
+async function saveCfg(){const b={};
+ for(const k of ["interval","notify_cvss","tg_token","tg_chat","nvd_key","gh_token","retention_days"])b[k]=$("cf-"+k).value;
+ for(const k of ["only_wl","tg_enabled"])b[k]=$("cf-"+k).checked;
+ await post("/api/config",b);await post("/api/watchlist",{v:$("wlt").value});await post("/api/default_prompt",{v:$("dpt").value});
+ defP=$("dpt").value;am("Gespeichert ✔ (Intervall greift nach dem aktuellen Zyklus)");load()}
+async function testTg(){await saveCfg();am("Telegram: "+(await post("/api/admin/test_tg")).result)}
+async function runSrc(n){await post("/api/source_run",{name:n});am("Abruf gestartet")}
+async function addCus(){const r=await post("/api/custom",{name:$("cn").value,url:$("cu").value});if(r.error)return am(r.error);await loadSrcOpts();setTimeout(()=>openAdmin("cus"),1500)}
+async function delCus(n){if(!confirm(n+" löschen?"))return;await post("/api/custom/delete",{name:n});await loadSrcOpts();openAdmin("cus")}
+async function backfill(){await post("/api/admin/backfill",{hours:$("bf").value});am("NVD-Nachladen läuft")}
+async function cleanup(){const r=await post("/api/admin/cleanup",{days:$("cl").value});am(r.deleted+" Einträge gelöscht");load()}
+init();
+</script></body></html>

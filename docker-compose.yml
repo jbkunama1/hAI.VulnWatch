@@ -1,0 +1,19 @@
+services:
+  vulnwatch:
+    build: .
+    container_name: vulnwatch
+    restart: unless-stopped
+    ports:
+      - "8055:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      INTERVAL_MIN: "15"
+      APP_TOKEN: "change-me"        # Passwort (Basic Auth, Benutzername egal)
+      NVD_API_KEY: ""               # optional, kostenlos bei NVD
+      GITHUB_TOKEN: ""              # optional, hoeheres Rate-Limit
+      TG_TOKEN: ""                  # optional, Telegram-Alerts
+      TG_CHAT: ""
+      NOTIFY_CVSS: "9.0"            # Alert bei KEV oder CVSS >= Wert
+      ALERT_ONLY_WATCHLIST: "1"     # 1 = Alerts nur bei Treffern der Watchlist
+      WATCHLIST: "docker,portainer,debian,dietpi,linux kernel,plesk,cloudflare,esp32,arduino,fhem,zigbee,telegram,llama.cpp,openssl,openssh,nginx,apache,php,mariadb,mysql,python,node.js,github,ionos"  # Startwert, spaeter in der UI aenderbar
