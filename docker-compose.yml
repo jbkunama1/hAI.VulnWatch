@@ -17,3 +17,23 @@ services:
       NOTIFY_CVSS: "9.0"            # Alert bei KEV oder CVSS >= Wert
       ALERT_ONLY_WATCHLIST: "1"     # 1 = Alerts nur bei Treffern der Watchlist
       WATCHLIST: "docker,portainer,debian,dietpi,linux kernel,plesk,cloudflare,esp32,arduino,fhem,zigbee,telegram,llama.cpp,openssl,openssh,nginx,apache,php,mariadb,mysql,python,node.js,github,ionos"  # Startwert, spaeter in der UI aenderbar
+
+  vulnwatch-mcp:
+    build: .
+    container_name: vulnwatch-mcp
+    restart: unless-stopped
+    command: ["python", "mcp_server.py"]
+    depends_on:
+      - vulnwatch
+    ports:
+      - "8056:8056"
+    volumes:
+      - ./data:/data
+    environment:
+      MCP_TOKEN: "change-me-mcp"    # Bearer-Token fuer MCP-Clients (Fallback: APP_TOKEN)
+      MCP_PORT: "8056"
+      DB_PATH: "/data/vulnwatch.db"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://localhost:8056/health')"]
+      interval: 60s
+      timeout: 5s
